@@ -1,0 +1,53 @@
+name: pages
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+      actions: write
+    environment:
+      name: github-pages
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.SOURCE_ARTIFACT_TOKEN }}
+          SOURCE_REPO: ${{ secrets.SOURCE_REPO }}
+        run: |
+          set -euo pipefail
+          id=$(gh api "repos/$SOURCE_REPO/actions/artifacts?name=site&per_page=20" --jq '[.artifacts[] | select(.expired | not)] | sort_by(.created_at) | last | .id // empty')
+          [ -n "$id" ]
+          gh api "repos/$SOURCE_REPO/actions/artifacts/$id/zip" > site.zip
+          mkdir site
+          unzip -q site.zip -d site
+          rm site.zip
+      - run: |
+          set -euo pipefail
+          grep -q 'staticrypt' site/index.html
+          if grep -q 'id="root"' site/index.html; then exit 1; fi
+          [ ! -d site/assets ]
+          [ -z "$(find site -name '*.js' ! -name 'sw.js' ! -name 'workbox-*.js')" ]
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+          retention-days: 1
+      - uses: actions/deploy-pages@v4
+      - if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts" --paginate --jq '.artifacts[].id'); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+          done
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs" --paginate --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID) | .id"); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id"
+          done
